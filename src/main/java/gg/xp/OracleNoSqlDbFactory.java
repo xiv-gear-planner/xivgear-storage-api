@@ -18,9 +18,9 @@ final class OracleNoSqlDbFactory {
 	@Named("primary")
 	static OracleNoSqlDb primary(
 			DbConfig config,
-			BackupConfig backupConfig,
+			BulkTransferConfig bulkTransferConfig,
 			OracleCloudAuthConfigurationProperties authConfig) {
-		return new OracleNoSqlDb("primary", config, backupConfig, authConfig);
+		return new OracleNoSqlDb("primary", config, bulkTransferConfig, authConfig);
 	}
 
 	@Context
@@ -28,9 +28,9 @@ final class OracleNoSqlDbFactory {
 	@Requires(property = "oracle-nosql-secondary.endpoint")
 	static OracleNoSqlDb secondary(
 			SecondaryDbConfig config,
-			BackupConfig backupConfig,
+			BulkTransferConfig bulkTransferConfig,
 			OracleCloudAuthConfigurationProperties authConfig) {
-		return new OracleNoSqlDb("secondary", configToDbConfig(config), backupConfig, authConfig);
+		return new OracleNoSqlDb("secondary", configToDbConfig(config), bulkTransferConfig, authConfig);
 	}
 
 	private static DbConfig configToDbConfig(SecondaryDbConfig config) {

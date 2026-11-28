@@ -16,6 +16,7 @@ import oracle.nosql.driver.ops.GetTableRequest;
 import oracle.nosql.driver.ops.TableLimits;
 import oracle.nosql.driver.ops.TableResult;
 import oracle.nosql.driver.util.SimpleRateLimiter;
+import oracle.nosql.driver.values.FieldValue;
 import oracle.nosql.driver.values.JsonOptions;
 import oracle.nosql.driver.values.MapValue;
 import org.jetbrains.annotations.Nullable;
@@ -26,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.util.UUID;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
@@ -37,19 +39,19 @@ public class OracleNoSqlDb implements Database {
 	private final String databaseName;
 	private final NoSQLHandle handle;
 	private final String tableName;
-	private final BackupConfig backupConfig;
+	private final BulkTransferConfig bulkTransferConfig;
 	private final LongAdder retrievals = new LongAdder();
 	private final LongAdder creations = new LongAdder();
 
 	public OracleNoSqlDb(
 			String databaseName,
 			DbConfig config,
-			BackupConfig backupConfig,
+		BulkTransferConfig bulkTransferConfig,
 			OracleCloudAuthConfigurationProperties authConfig) {
 		this.databaseName = databaseName;
 		handle = createHandle(config, authConfig);
 		tableName = validateTableName(config.tableName());
-		this.backupConfig = backupConfig;
+		this.bulkTransferConfig = bulkTransferConfig;
 	}
 
 	private static NoSQLHandle createHandle(
@@ -121,18 +123,42 @@ public class OracleNoSqlDb implements Database {
 			return null;
 		}
 		MapValue dataMap = value.get("datavalue").asMap();
-		dataMap.put("timestamp", linkuuid.getModificationTime());
+		dataMap.put("timestamp", timestamp(value, linkuuid.getModificationTime()));
 		return dataMap.toString();
 	}
 
 	@Override
 	public void putShortLink(UUID uuid, String payload) {
 		creations.increment();
-		handle.put(new PutRequest().setTableName(tableName).setValue(
-				new MapValue()
-						.put("linkuuid", uuid.toString())
-						.put("hash", (long) payload.hashCode())
-						.putFromJson("datavalue", payload, new JsonOptions())));
+		MapValue value = new MapValue()
+				.put("linkuuid", uuid.toString())
+				.put("hash", (long) payload.hashCode())
+				.putFromJson("datavalue", payload, new JsonOptions())
+				.put("timestamp", new Timestamp(System.currentTimeMillis()));
+		handle.put(new PutRequest().setTableName(tableName).setValue(value));
+	}
+
+	@Nullable TransferEntry getTransferEntry(UUID uuid, SimpleRateLimiter readRateLimiter) {
+		GetRequest request = new GetRequest()
+				.setTableName(tableName)
+				.setKey(new MapValue().put("linkuuid", uuid.toString()));
+		request.setReadRateLimiter(readRateLimiter);
+		GetResult result = handle.get(request);
+		MapValue value = result.getValue();
+		if (value == null) {
+			return null;
+		}
+		return new TransferEntry(value, timestamp(value, result.getModificationTime()));
+	}
+
+	void putTransferEntry(MapValue value, long timestamp, SimpleRateLimiter writeRateLimiter) {
+		creations.increment();
+		value.put("timestamp", new Timestamp(timestamp));
+		PutRequest request = new PutRequest()
+				.setTableName(tableName)
+				.setValue(value);
+		request.setWriteRateLimiter(writeRateLimiter);
+		handle.put(request);
 	}
 
 	public String databaseName() {
@@ -144,25 +170,54 @@ public class OracleNoSqlDb implements Database {
 	}
 
 	void iterateAll(Consumer<MapValue> consumer) {
-		TableResult table = handle.getTable(new GetTableRequest().setTableName(tableName));
-		TableLimits limits = table.getTableLimits();
-		if (limits == null || limits.getMode() != TableLimits.CapacityMode.PROVISIONED) {
-			throw new IllegalStateException("iterateAll requires a provisioned table with readable capacity");
-		}
+		iterateAll(consumer, createReadRateLimiter());
+	}
 
-		double readRateLimit = limits.getReadUnits() * backupConfig.iterateAllReadRatePercent() / 100.0;
-		log.info("iterateAll read rate limit: {} read units/sec ({}% of {} provisioned read units)",
-				readRateLimit, backupConfig.iterateAllReadRatePercent(), limits.getReadUnits());
-
+	void iterateAll(Consumer<MapValue> consumer, SimpleRateLimiter readRateLimiter) {
 		QueryRequest query = new QueryRequest()
 				.setStatement("select * from " + tableName)
-				.setTimeout(backupConfig.iterateAllRequestTimeoutMs());
-		query.setReadRateLimiter(new SimpleRateLimiter(readRateLimit));
+				.setTimeout(bulkTransferConfig.requestTimeoutMs());
+		query.setReadRateLimiter(readRateLimiter);
 		try (QueryIterableResult iter = handle.queryIterable(query)) {
 			for (MapValue entry : iter) {
 				consumer.accept(entry);
 			}
 		}
+	}
+
+	SimpleRateLimiter createReadRateLimiter() {
+		TableLimits limits = getProvisionedTableLimits("read");
+		double readRateLimit = limits.getReadUnits() * bulkTransferConfig.readRatePercent() / 100.0;
+		log.info("{} read rate limit: {} read units/sec ({}% of {} provisioned read units)",
+				databaseName, readRateLimit, bulkTransferConfig.readRatePercent(), limits.getReadUnits());
+		return new SimpleRateLimiter(readRateLimit);
+	}
+
+	SimpleRateLimiter createTransferWriteRateLimiter() {
+		TableLimits limits = getProvisionedTableLimits("transfer write");
+		double writeRateLimit = limits.getWriteUnits() * bulkTransferConfig.writeRatePercent() / 100.0;
+		log.info("{} transfer write rate limit: {} write units/sec ({}% of {} provisioned write units)",
+				databaseName, writeRateLimit, bulkTransferConfig.writeRatePercent(), limits.getWriteUnits());
+		return new SimpleRateLimiter(writeRateLimit);
+	}
+
+	private TableLimits getProvisionedTableLimits(String operation) {
+		TableResult table = handle.getTable(new GetTableRequest().setTableName(tableName));
+		TableLimits limits = table.getTableLimits();
+		if (limits == null || limits.getMode() != TableLimits.CapacityMode.PROVISIONED) {
+			throw new IllegalStateException(operation + " requires a provisioned table with capacity limits");
+		}
+		return limits;
+	}
+
+	private static long timestamp(MapValue value, long modificationTime) {
+		if (value.getType("timestamp") == FieldValue.Type.TIMESTAMP) {
+			return value.getTimestamp("timestamp").getTime();
+		}
+		return modificationTime;
+	}
+
+	static record TransferEntry(MapValue value, long timestamp) {
 	}
 
 	private static String validateTableName(String tableName) {

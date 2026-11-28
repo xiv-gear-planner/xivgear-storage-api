@@ -46,9 +46,10 @@ oci:
 # Optional fallback database. Set ORACLE_NOSQL_SECONDARY_* to enable it.
 
 gear-planner:
-  backup:
-    iterate-all-read-rate-percent: 25.0
-    iterate-all-request-timeout-ms: 600000
+  bulk-transfer:
+    read-rate-percent: 75.0
+    write-rate-percent: 75.0
+    request-timeout-ms: 600000
   shortlink:
     max-upload-bytes: 50000
   cache:
