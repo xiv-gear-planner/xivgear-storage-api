@@ -56,6 +56,14 @@ tasks.register("backup", JavaExec) {
 	mainClass = "gg.xp.Backup"
 }
 
+tasks.register("transfer", JavaExec) {
+	group = "application"
+	description = "Transfer Oracle NoSQL entries from the old (secondary) database to the new (primary) database."
+	dependsOn(tasks.named("classes"))
+	classpath = sourceSets.main.runtimeClasspath
+	mainClass = "gg.xp.Transfer"
+}
+
 java {
 	toolchain {
 		languageVersion = JavaLanguageVersion.of(25)
