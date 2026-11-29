@@ -88,12 +88,13 @@ micronaut {
 		replaceLogbackXml = true
 	}
 	dockerfile {
-		args("-XX:+UseCompactObjectHeaders")
-		args("-XX:+UseG1GC")
-		args("-XX:MinHeapFreeRatio=15")
-		args("-XX:MaxHeapFreeRatio=30")
-		args("-XX:MaxRAMPercentage=60")
-		args("-XX:+UseStringDeduplication")
+		args "-XX:+UseCompactObjectHeaders"
+		args "-XX:+UseG1GC"
+		args "-XX:MinHeapFreeRatio=15"
+		args "-XX:MaxHeapFreeRatio=30"
+		args "-XX:MaxRAMPercentage=60"
+		args "-XX:+UseStringDeduplication"
+		args "-XX:NativeMemoryTracking=detail"
 	}
 }
 

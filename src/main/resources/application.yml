@@ -50,6 +50,7 @@ gear-planner:
     read-rate-percent: 75.0
     write-rate-percent: 75.0
     request-timeout-ms: 600000
+    overwrite-existing-entries: false
   shortlink:
     max-upload-bytes: 50000
   cache:

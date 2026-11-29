@@ -5,7 +5,6 @@ import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import oracle.nosql.driver.util.SimpleRateLimiter;
-import oracle.nosql.driver.values.MapValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,29 +28,39 @@ public class Transfer {
 		SimpleRateLimiter sourceReadRateLimiter = secondary.createReadRateLimiter();
 		SimpleRateLimiter targetWriteRateLimiter = primary.createTransferWriteRateLimiter();
 		AtomicInteger counter = new AtomicInteger();
+		AtomicInteger existingEntries = new AtomicInteger();
 
-		secondary.iterateAll((MapValue row) -> {
-			UUID uuid = UUID.fromString(row.get("linkuuid").getString());
-			OracleNoSqlDb.TransferEntry entry = secondary.getTransferEntry(uuid, sourceReadRateLimiter);
+		secondary.iterateAll((String linkuuid) -> {
+			UUID uuid = UUID.fromString(linkuuid);
+			OracleNoSqlDb.TimestampedEntry entry = secondary.getEntryWithTimestamp(uuid, sourceReadRateLimiter);
 			if (entry == null) {
 				log.warn("Skipping {} because it disappeared from the secondary database during transfer", uuid);
 				return;
 			}
-			primary.putTransferEntry(entry.value(), entry.timestamp(), targetWriteRateLimiter);
-			int count = counter.incrementAndGet();
-			if (count % 100 == 0) {
-				log.info("{} entries transferred", count);
+			if (!primary.putTransferEntry(entry.value(), entry.timestamp(), targetWriteRateLimiter)) {
+				existingEntries.incrementAndGet();
+			}
+			else {
+				counter.incrementAndGet();
+			}
+			int transferred = counter.get();
+			int existing = existingEntries.get();
+			int total = existing + transferred;
+			if (total % 100 == 0) {
+				log.info("{} entries transferred, {} entries skipped", transferred, existing);
 			}
 		}, sourceReadRateLimiter);
 
-		log.info("Transfer completed. Total entries transferred: {}", counter.get());
+		log.info("Transfer completed. Total entries transferred: {}, existing entries skipped: {}",
+				counter.get(), existingEntries.get());
 	}
 
-	static void main(String[] args) {
+	static void main() {
 		log.info("Transfer starting");
 		try (ApplicationContext context = ApplicationContext.run()) {
 			context.getBean(Transfer.class).doTransfer();
 			log.info("Transfer complete");
+			context.stop();
 		}
 		catch (Throwable t) {
 			log.error("Transfer failure", t);
