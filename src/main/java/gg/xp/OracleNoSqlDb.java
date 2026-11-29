@@ -114,7 +114,6 @@ public class OracleNoSqlDb implements Database {
 
 	@Override
 	public @Nullable String getShortlink(UUID uuid) {
-		retrievals.increment();
 		GetResult linkuuid = handle.get(new GetRequest()
 				.setTableName(tableName)
 				.setKey(new MapValue().put("linkuuid", uuid.toString())));
