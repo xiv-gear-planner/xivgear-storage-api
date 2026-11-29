@@ -15,6 +15,7 @@ import oracle.nosql.driver.ops.QueryResult;
 import oracle.nosql.driver.ops.GetTableRequest;
 import oracle.nosql.driver.ops.TableLimits;
 import oracle.nosql.driver.ops.TableResult;
+import oracle.nosql.driver.ops.PutResult;
 import oracle.nosql.driver.util.SimpleRateLimiter;
 import oracle.nosql.driver.values.FieldValue;
 import oracle.nosql.driver.values.JsonOptions;
@@ -46,7 +47,7 @@ public class OracleNoSqlDb implements Database {
 	public OracleNoSqlDb(
 			String databaseName,
 			DbConfig config,
-		BulkTransferConfig bulkTransferConfig,
+			BulkTransferConfig bulkTransferConfig,
 			OracleCloudAuthConfigurationProperties authConfig) {
 		this.databaseName = databaseName;
 		handle = createHandle(config, authConfig);
@@ -97,10 +98,16 @@ public class OracleNoSqlDb implements Database {
 		handle.close();
 	}
 
-	public long countRows() {
+//	public long countRows() {
+//		return countRows(createReadRateLimiter());
+//	}
+
+	long countRows(SimpleRateLimiter readRateLimiter) {
 		long total = 0;
 		try (QueryRequest queryRequest = new QueryRequest()) {
-			queryRequest.setStatement("SELECT count(*) AS ct FROM " + tableName);
+			queryRequest.setStatement("SELECT count(*) AS ct FROM " + tableName)
+					.setTimeout(bulkTransferConfig.requestTimeoutMs());
+			queryRequest.setReadRateLimiter(readRateLimiter);
 			do {
 				QueryResult res = handle.query(queryRequest);
 				for (MapValue row : res.getResults()) {
@@ -138,9 +145,10 @@ public class OracleNoSqlDb implements Database {
 		handle.put(new PutRequest().setTableName(tableName).setValue(value));
 	}
 
-	@Nullable TransferEntry getTransferEntry(UUID uuid, SimpleRateLimiter readRateLimiter) {
+	@Nullable TimestampedEntry getEntryWithTimestamp(UUID uuid, SimpleRateLimiter readRateLimiter) {
 		GetRequest request = new GetRequest()
 				.setTableName(tableName)
+				.setTimeout(bulkTransferConfig.requestTimeoutMs())
 				.setKey(new MapValue().put("linkuuid", uuid.toString()));
 		request.setReadRateLimiter(readRateLimiter);
 		GetResult result = handle.get(request);
@@ -148,17 +156,26 @@ public class OracleNoSqlDb implements Database {
 		if (value == null) {
 			return null;
 		}
-		return new TransferEntry(value, timestamp(value, result.getModificationTime()));
+		return new TimestampedEntry(value, timestamp(value, result.getModificationTime()));
 	}
 
-	void putTransferEntry(MapValue value, long timestamp, SimpleRateLimiter writeRateLimiter) {
-		creations.increment();
+	boolean putTransferEntry(MapValue value, long timestamp, SimpleRateLimiter writeRateLimiter) {
 		value.put("timestamp", new Timestamp(timestamp));
 		PutRequest request = new PutRequest()
 				.setTableName(tableName)
+				.setTimeout(bulkTransferConfig.requestTimeoutMs())
+				.setReturnRow(false)
 				.setValue(value);
+		if (!bulkTransferConfig.overwriteExistingEntries()) {
+			request.setOption(PutRequest.Option.IfAbsent);
+		}
 		request.setWriteRateLimiter(writeRateLimiter);
-		handle.put(request);
+		PutResult result = handle.put(request);
+		if (result.getVersion() == null) {
+			return false;
+		}
+		creations.increment();
+		return true;
 	}
 
 	public String databaseName() {
@@ -169,18 +186,14 @@ public class OracleNoSqlDb implements Database {
 		return new DatabaseStats(retrievals.sum(), creations.sum());
 	}
 
-	void iterateAll(Consumer<MapValue> consumer) {
-		iterateAll(consumer, createReadRateLimiter());
-	}
-
-	void iterateAll(Consumer<MapValue> consumer, SimpleRateLimiter readRateLimiter) {
+	void iterateAll(Consumer<String> consumer, SimpleRateLimiter readRateLimiter) {
 		QueryRequest query = new QueryRequest()
-				.setStatement("select * from " + tableName)
+				.setStatement("select linkuuid from " + tableName)
 				.setTimeout(bulkTransferConfig.requestTimeoutMs());
 		query.setReadRateLimiter(readRateLimiter);
 		try (QueryIterableResult iter = handle.queryIterable(query)) {
 			for (MapValue entry : iter) {
-				consumer.accept(entry);
+				consumer.accept(entry.get("linkuuid").getString());
 			}
 		}
 	}
@@ -217,7 +230,7 @@ public class OracleNoSqlDb implements Database {
 		return modificationTime;
 	}
 
-	static record TransferEntry(MapValue value, long timestamp) {
+	record TimestampedEntry(MapValue value, long timestamp) {
 	}
 
 	private static String validateTableName(String tableName) {

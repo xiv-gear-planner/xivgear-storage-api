@@ -7,7 +7,8 @@ import io.micronaut.core.bind.annotation.Bindable;
 public record BulkTransferConfig(
 		@Bindable(defaultValue = "10.0") double readRatePercent,
 		@Bindable(defaultValue = "75.0") double writeRatePercent,
-		@Bindable(defaultValue = "600000") int requestTimeoutMs) {
+		@Bindable(defaultValue = "600000") int requestTimeoutMs,
+		@Bindable(defaultValue = "false") boolean overwriteExistingEntries) {
 
 	public BulkTransferConfig {
 		if (!Double.isFinite(readRatePercent) || readRatePercent <= 0.0 || readRatePercent > 100.0) {

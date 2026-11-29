@@ -1,9 +1,9 @@
 package gg.xp;
 
 import io.micronaut.context.ApplicationContext;
-import io.micronaut.context.annotation.Context;
-import jakarta.inject.Singleton;
 import jakarta.inject.Named;
+import jakarta.inject.Singleton;
+import oracle.nosql.driver.util.SimpleRateLimiter;
 import oracle.nosql.driver.values.MapValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,12 +40,20 @@ public class Backup {
 			throw new IllegalStateException("Could not create directory " + outdir.getAbsolutePath());
 		}
 
-		long rowCount = db.countRows();
+		SimpleRateLimiter readRateLimiter = db.createReadRateLimiter();
+		long rowCount = db.countRows(readRateLimiter);
 		log.info("Row count: {}", rowCount);
 		Path outPath = outdir.toPath();
 		AtomicInteger counter = new AtomicInteger();
-		db.iterateAll((MapValue value) -> {
-			UUID uuid = UUID.fromString(value.get("linkuuid").getString());
+		db.iterateAll((String linkuuid) -> {
+			UUID uuid = UUID.fromString(linkuuid);
+			OracleNoSqlDb.TimestampedEntry entry = db.getEntryWithTimestamp(uuid, readRateLimiter);
+			if (entry == null) {
+				log.warn("Skipping {} because it disappeared from the database during backup", uuid);
+				return;
+			}
+			MapValue value = entry.value();
+			value.get("datavalue").asMap().put("timestamp", entry.timestamp());
 			Path out = outPath.resolve(uuid + ".json");
 			try {
 				Files.writeString(out, value.toJson(), StandardCharsets.UTF_8);
@@ -58,16 +66,17 @@ public class Backup {
 			catch (IOException | InterruptedException e) {
 				throw new IllegalStateException("Could not write backup entry", e);
 			}
-		});
+		}, readRateLimiter);
 		log.info("Backup completed. Total rows: {}, Expected rows: {}", counter.get(), rowCount);
 	}
 
-	static void main(String[] args) {
+	static void main() {
 		log.info("Backup starting");
 		try (ApplicationContext context = ApplicationContext.run()) {
 			String timestamp = LocalDateTime.now().format(BACKUP_DIRECTORY_FORMAT);
 			context.getBean(Backup.class).doBackup(new File("backups", timestamp));
 			log.info("Backup complete");
+			context.stop();
 		}
 		catch (Throwable t) {
 			log.error("Backup failure", t);
