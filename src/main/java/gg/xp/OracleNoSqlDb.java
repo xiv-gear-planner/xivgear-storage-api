@@ -122,6 +122,7 @@ public class OracleNoSqlDb implements Database {
 		if (value == null) {
 			return null;
 		}
+		retrievals.increment();
 		MapValue dataMap = value.get("datavalue").asMap();
 		dataMap.put("timestamp", timestamp(value, linkuuid.getModificationTime()));
 		return dataMap.toString();
