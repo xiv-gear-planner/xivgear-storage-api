@@ -9,6 +9,7 @@ micronaut:
         all:
           allowed-origins-regex: ".*"
           allow-credentials: false
+    error-response-include-message: never
 
   metrics:
     enabled: true
